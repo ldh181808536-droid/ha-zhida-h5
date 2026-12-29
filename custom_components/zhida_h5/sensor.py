@@ -38,14 +38,14 @@ def _notices_display(c: ZhidaH5Coordinator) -> list[dict[str, Any]]:
 
 def _shared_orders_display(c: ZhidaH5Coordinator) -> list[dict[str, Any]]:
     out = []
-    for item in c.shared_orders[:10]:
+    for item in c.shared_orders[:20]:
         out.append({
             "orderNo": item.get("orderNo") or item.get("orderNumber") or "",
-            "time": item.get("chargeTime") or item.get("createdWhen") or item.get("startTime") or item.get("beginTime") or "",
+            "time": item.get("beginTime") or item.get("createdWhen") or item.get("startTime") or item.get("chargeTime") or "",
             "status": item.get("orderStatusName") or item.get("orderStatus") or "",
             "energy": item.get("chargeVal") or item.get("totalEnergyVal") or "",
             "fee": item.get("actPayFee") or "",
-            "duration": item.get("chargelong") or item.get("chargeLong") or "",
+            "duration": item.get("chargeHourMinute") or item.get("chargelong") or item.get("chargeLong") or "",
             "pileName": item.get("pileName") or "",
             "custPhone": item.get("custPhone") or item.get("sharePhone") or "",
         })
@@ -54,14 +54,14 @@ def _shared_orders_display(c: ZhidaH5Coordinator) -> list[dict[str, Any]]:
 
 def _record_orders_display(c: ZhidaH5Coordinator) -> list[dict[str, Any]]:
     out = []
-    for item in c.month_record_orders[:10]:
+    for item in c.month_record_orders[:20]:
         out.append({
             "orderNo": item.get("orderNo") or item.get("orderNumber") or "",
-            "time": item.get("chargeTime") or item.get("createdWhen") or item.get("startTime") or item.get("beginTime") or "",
+            "time": item.get("beginTime") or item.get("beginTimeDate") or item.get("createdWhen") or item.get("chargeTime") or "",
             "status": item.get("orderStatusName") or item.get("orderStatus") or "",
             "energy": item.get("chargeVal") or item.get("totalEnergyVal") or "",
             "fee": item.get("actPayFee") or item.get("totalFee") or "",
-            "duration": item.get("chargelong") or item.get("chargeLong") or "",
+            "duration": item.get("chargeHourMinute") or item.get("chargelong") or item.get("chargeLong") or "",
             "pileName": item.get("pileName") or "",
         })
     return out
@@ -76,14 +76,16 @@ def _users_display(c: ZhidaH5Coordinator) -> dict[str, Any]:
             "vehicle": item.get("vehicleModelName") or "",
             "shareWhiteId": item.get("shareWhiteId") or "",
         })
-    apps = []
-    for item in c.applications[:50]:
-        apps.append({
-            "name": item.get("accountAply") or item.get("sharePhone") or item.get("custName") or "",
-            "phone": item.get("contactOnline") or item.get("sharePhone") or item.get("custPhone") or "",
-            "status": item.get("applicationStatusName") or item.get("applicationStatus") or "",
-            "pileCustShareId": item.get("pileCustShareId") or "",
-        })
+    def _apps(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out = []
+        for item in items[:50]:
+            out.append({
+                "name": item.get("accountAply") or item.get("sharePhone") or item.get("custName") or "",
+                "phone": item.get("contactOnline") or item.get("sharePhone") or item.get("custPhone") or "",
+                "status": item.get("applicationStatusName") or item.get("applicationStatus") or "",
+                "pileCustShareId": item.get("pileCustShareId") or "",
+            })
+        return out
     masters = []
     for item in c.applicants[:50]:
         masters.append({
@@ -91,7 +93,13 @@ def _users_display(c: ZhidaH5Coordinator) -> dict[str, Any]:
             "phone": item.get("contactOnline") or item.get("sharePhone") or item.get("masterPhone") or "",
             "raw_key": list(item.keys())[:10],
         })
-    return {"white_list": white, "pending_applications": apps, "master_applications": masters}
+    return {
+        "white_list": white,
+        "pending_applications": _apps(c.applications),
+        "approved_applications": _apps(c.applications_approved),
+        "expired_applications": _apps(c.applications_expired),
+        "master_applications": masters,
+    }
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -260,6 +268,8 @@ SENSORS: tuple[ZhidaH5SensorDescription, ...] = (
             **_base_attrs(c),
             "white_count": len(c.white_list),
             "pending_application_count": len(c.applications),
+            "approved_application_count": len(c.applications_approved),
+            "expired_application_count": len(c.applications_expired),
             "master_application_count": len(c.applicants),
             **_users_display(c),
         },

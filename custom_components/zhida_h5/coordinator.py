@@ -433,6 +433,33 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             "applications",
         )
         application_list = _content_list(applications)
+        applications_approved = await self._safe_post(
+            "/api/d1/aliMiniPro/pileShare/findApplyPage",
+            {
+                "corpNo": self.corp_no,
+                "pileCode": self.pile_code,
+                "pageNum": 0,
+                "pageSize": 100,
+                "applicationStatus": "03",
+            },
+            errors,
+            "applications_approved",
+        )
+        approved_list = _content_list(applications_approved)
+        applications_expired = await self._safe_post(
+            "/api/d1/aliMiniPro/pileShare/findApplyPage",
+            {
+                "corpNo": self.corp_no,
+                "pileCode": self.pile_code,
+                "pageNum": 0,
+                "pageSize": 100,
+                "applicationStatus": "02",
+                "isDel": "Y",
+            },
+            errors,
+            "applications_expired",
+        )
+        expired_list = _content_list(applications_expired)
         applicants = await self._safe_post(
             "/api/d1/aliMiniPro/pileShare/findApplyByMaster",
             {"masterPhone": self.phone},
@@ -467,6 +494,8 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             "current_order": current_order,
             "white_list": white_list,
             "applications": application_list,
+            "applications_approved": approved_list,
+            "applications_expired": expired_list,
             "applicants": applicant_list,
             "green_stats": green_first,
             "month": month,
@@ -616,6 +645,14 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
     @property
     def applications(self) -> list[dict[str, Any]]:
         return (self.data or {}).get("applications", []) or []
+
+    @property
+    def applications_approved(self) -> list[dict[str, Any]]:
+        return (self.data or {}).get("applications_approved", []) or []
+
+    @property
+    def applications_expired(self) -> list[dict[str, Any]]:
+        return (self.data or {}).get("applications_expired", []) or []
 
     @property
     def applicants(self) -> list[dict[str, Any]]:
