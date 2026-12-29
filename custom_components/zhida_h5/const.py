@@ -9,7 +9,7 @@ SOURCE_DOMAIN: Final = "zhida_charger"
 PLATFORMS: Final = ["sensor", "switch"]
 
 H5_API_BASE_URL: Final = "https://ehome.shzhida.com"
-API_TIMEOUT: Final = 15
+API_TIMEOUT: Final = 30
 DEFAULT_SCAN_INTERVAL: Final = 300
 
 CONF_SOURCE_ENTRY_ID: Final = "source_entry_id"

@@ -142,9 +142,37 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             return await self._post(path, body)
         except UpdateFailed as err:
-            errors[label] = str(err)
-            _LOGGER.warning("桩到家 H5 接口 %s 拉取失败: %s", path, err)
+            msg = str(err)
+            # The H5 API answers "No message available" when a list query simply has no rows.
+            if "No message available" in msg:
+                return None
+            errors[label] = msg
+            _LOGGER.warning("桩到家 H5 接口 %s 拉取失败: %s", path, msg)
             return None
+
+    @staticmethod
+    def missing_share_setting_fields(detail: dict[str, Any]) -> list[str]:
+        """Return human-readable missing fields that H5 requires before enabling sharing."""
+        missing: list[str] = []
+        if not str(detail.get("contactName") or "").strip():
+            missing.append("联系人姓名")
+        if not str(detail.get("contactPhone") or "").strip():
+            missing.append("联系人电话")
+        if not str(detail.get("elecSet") or "").strip():
+            missing.append("电价")
+        open_all_day = str(detail.get("openAllDay") or "")
+        if not open_all_day:
+            missing.append("开放时段")
+        elif open_all_day != "Y":
+            if not str(detail.get("openSection") or "").strip():
+                missing.append("开放时段")
+            if not str(detail.get("cyclicWay") or "").strip():
+                missing.append("循环方式")
+        if not str(detail.get("parkTactic") or "").strip():
+            missing.append("停车策略")
+        if not str(detail.get("communityTactic") or "").strip():
+            missing.append("小区对外策略")
+        return missing
 
     async def async_set_sharing(self, enabled: bool) -> None:
         """Turn pile sharing on/off using the same payload the H5 share page uses."""
@@ -156,12 +184,57 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise HomeAssistantError("桩到家未返回共享设置，无法切换共享状态")
         payload = dict(detail)
         if enabled:
+            missing = self.missing_share_setting_fields(detail)
+            if missing:
+                raise HomeAssistantError(
+                    "共享设置还没完善（缺少：" + "、".join(missing)
+                    + "），请先在桩到家 App 完成共享设置，或调用服务 zhida_h5.set_share_setting"
+                )
             payload["shareStatus"] = "02"
             payload["eleclShareProtocol"] = "Y"
         else:
             payload["shareStatus"] = "01"
         try:
             await self._post("/api/d1/aliMiniPro/pileShare/updateShareStatus", payload)
+        except UpdateFailed as err:
+            raise HomeAssistantError(str(err)) from err
+        await self.async_refresh()
+
+    async def async_set_share_setting(
+        self,
+        *,
+        contact_name: str,
+        contact_phone: str,
+        electricity_price: float,
+        open_all_day: bool = True,
+        open_section: str = "00:00~23:59",
+        cyclic_way: str = "01",
+        park_tactic: str = "01",
+        community_tactic: str = "01",
+        enable: bool = False,
+    ) -> None:
+        """Save H5 share settings, optionally enabling sharing afterwards."""
+        detail = await self._post(
+            "/api/d1/aliMiniPro/pileShare/getSharePile",
+            {"corpNo": self.corp_no, "pileCode": self.pile_code},
+        )
+        if not isinstance(detail, dict) or not detail:
+            raise HomeAssistantError("桩到家未返回共享设置，无法保存")
+        payload = dict(detail)
+        payload["contactName"] = contact_name
+        payload["contactPhone"] = contact_phone
+        payload["elecSet"] = f"{electricity_price:g}"
+        payload["openAllDay"] = "Y" if open_all_day else "N"
+        payload["openSection"] = "00:00~23:59" if open_all_day else open_section
+        payload["cyclicWay"] = cyclic_way
+        payload["parkTactic"] = park_tactic
+        payload["communityTactic"] = community_tactic
+        try:
+            await self._post("/api/d1/aliMiniPro/pileShare/updateSharePile", payload)
+            if enable:
+                payload["shareStatus"] = "02"
+                payload["eleclShareProtocol"] = "Y"
+                await self._post("/api/d1/aliMiniPro/pileShare/updateShareStatus", payload)
         except UpdateFailed as err:
             raise HomeAssistantError(str(err)) from err
         await self.async_refresh()
@@ -482,11 +555,11 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         setting = self.share_setting
         if not setting:
             return "未获取"
+        if self.missing_share_setting_fields(setting):
+            return "未配置"
         if str(setting.get("openAllDay") or "") == "Y":
-            hours = "全天开放"
-        else:
-            hours = str(setting.get("openSection") or "时段未设置")
-        return hours
+            return "全天开放"
+        return str(setting.get("openSection") or "时段未设置")
 
     # ---- Messages ----
     @property
