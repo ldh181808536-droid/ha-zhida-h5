@@ -185,7 +185,8 @@ SENSORS: tuple[ZhidaH5SensorDescription, ...] = (
             "pile_status_name": c.share_setting.get("pileStatusName"),
             "share_protocol": c.share_setting.get("eleclShareProtocol") or "未配置",
             "missing_fields": c.missing_share_setting_fields(c.share_setting) if c.share_setting else ["共享设置"],
-            "raw_keys": list(c.share_setting.keys()),
+            "pile_cust_share_entity": c.share_setting.get("pileCustShareEntity"),
+            "raw_share_setting": c.share_setting,
         },
     ),
     ZhidaH5SensorDescription(
