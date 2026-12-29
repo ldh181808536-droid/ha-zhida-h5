@@ -52,24 +52,55 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not hass.services.has_service(DOMAIN, "probe_share"):
         async def _async_probe_share(call: ServiceCall) -> dict:
             out: dict = {}
-            candidates = [coordinator.pile_code, "PT20240927110040uDjT", "VKIM56oUERFTPDVISPNoFUXQDI"]
-            for code in candidates:
+            interesting = (
+                "pileCode", "pileNo", "shareStatus", "shareStatusName",
+                "contactName", "contactPhone", "elecSet", "openAllDay",
+                "openSection", "cyclicWay", "parkTactic", "communityTactic",
+                "masterPhone", "userPhone", "pileCustShareEntity", "isSharePile",
+            )
+            native_paths = [
+                "/api/d1/app/custpile/pileInfo",
+                "/api/d1/app/pileShare/getSharePile",
+                "/api/d1/app/custpile/getSharePile",
+                "/api/d1/app/custpile/shareInfo",
+                "/api/d1/app/pileShare/shareInfo",
+                "/api/d1/app/custpile/sharePileInfo",
+                "/api/d1/app/custpile/pileShareInfo",
+                "/api/d1/app/pileShare/getSharePileDetail",
+                "/api/d1/aliMiniPro/pileShare/getSharePile",
+            ]
+            body = {"corpNo": coordinator.corp_no, "pileCode": coordinator.pile_code}
+            for path in native_paths:
+                try:
+                    _, payload = await coordinator.source_api._raw_request(path, body)
+                    data = payload.get("data")
+                    if isinstance(data, dict):
+                        out["app:" + path] = {k: data.get(k) for k in interesting if k in data}
+                        if path.endswith("pileInfo"):
+                            out["app:" + path]["_share_keys"] = {
+                                k: v for k, v in data.items()
+                                if any(x in k.lower() for x in ("share", "contact", "elecset", "openall", "opensec", "park", "community"))
+                            }
+                    else:
+                        out["app:" + path] = data
+                except Exception as err:  # noqa: BLE001
+                    out["app:" + path] = "ERR " + str(err)[:120]
+            for extra in (
+                {"userPhone": coordinator.phone},
+                {"masterPhone": coordinator.phone},
+                {"sharePhone": coordinator.phone},
+                {"userPhone": coordinator.phone, "masterPhone": coordinator.phone, "sharePhone": coordinator.phone},
+            ):
                 try:
                     d = await coordinator._post(
                         "/api/d1/aliMiniPro/pileShare/getSharePile",
-                        {"corpNo": coordinator.corp_no, "pileCode": code},
+                        {"corpNo": coordinator.corp_no, "pileCode": coordinator.pile_code, **extra},
                     )
-                    out[code] = {
-                        k: d.get(k)
-                        for k in (
-                            "pileCode", "pileNo", "shareStatus", "shareStatusName",
-                            "contactName", "contactPhone", "elecSet", "openAllDay",
-                            "openSection", "cyclicWay", "parkTactic", "communityTactic",
-                            "masterPhone", "userPhone", "pileCustShareEntity",
-                        )
+                    out["h5+" + ",".join(extra.keys())] = {
+                        k: d.get(k) for k in interesting if k in d
                     } if isinstance(d, dict) else d
                 except Exception as err:  # noqa: BLE001
-                    out[code] = f"ERR {err}"
+                    out["h5+" + ",".join(extra.keys())] = "ERR " + str(err)[:120]
             return out
 
         hass.services.async_register(
