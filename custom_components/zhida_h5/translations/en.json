@@ -1,0 +1,30 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect 桩到家 H5 data",
+        "description": "This companion reuses the existing Zhida integration session to read 桩到家 H5 sharing data. It does not log in separately. Charger: {pile}"
+      }
+    },
+    "abort": {
+      "already_configured": "桩到家 H5 data is already configured",
+      "no_zhida_charger": "Configure the Zhida Charger integration first"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "share_status": {
+        "name": "Sharing status"
+      },
+      "shared_month_energy": {
+        "name": "Shared energy this month"
+      },
+      "shared_month_fee": {
+        "name": "Shared earnings this month"
+      },
+      "shared_month_count": {
+        "name": "Shared sessions this month"
+      }
+    }
+  }
+}

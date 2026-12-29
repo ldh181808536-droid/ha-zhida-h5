@@ -1,0 +1,30 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "接入桩到家 H5 数据",
+        "description": "将复用现有挚达集成的登录状态读取桩到家 H5 的共享数据，不会另外登录或顶掉现有 token。充电桩：{pile}"
+      }
+    },
+    "abort": {
+      "already_configured": "桩到家 H5 数据已经接入",
+      "no_zhida_charger": "请先配置挚达充电桩集成"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "share_status": {
+        "name": "共享状态"
+      },
+      "shared_month_energy": {
+        "name": "本月共享电量"
+      },
+      "shared_month_fee": {
+        "name": "本月共享收益"
+      },
+      "shared_month_count": {
+        "name": "本月共享次数"
+      }
+    }
+  }
+}
