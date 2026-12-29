@@ -13,18 +13,20 @@
   },
   "entity": {
     "sensor": {
-      "share_status": {
-        "name": "共享状态"
-      },
-      "shared_month_energy": {
-        "name": "本月共享电量"
-      },
-      "shared_month_fee": {
-        "name": "本月共享收益"
-      },
-      "shared_month_count": {
-        "name": "本月共享次数"
-      }
+      "share_status": {"name": "共享状态"},
+      "shared_month_energy": {"name": "本月共享电量"},
+      "shared_month_fee": {"name": "本月共享收益"},
+      "shared_month_count": {"name": "本月共享次数"},
+      "share_setting": {"name": "共享设置"},
+      "unread_messages": {"name": "未读消息"},
+      "latest_message": {"name": "最新消息"},
+      "charging_stats": {"name": "充电统计"},
+      "shared_orders": {"name": "本月共享订单"},
+      "charging_records": {"name": "本月充电记录"},
+      "shared_users": {"name": "共享用户"}
+    },
+    "switch": {
+      "sharing_switch": {"name": "共享开关"}
     }
   }
 }

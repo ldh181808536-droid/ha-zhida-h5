@@ -1,14 +1,15 @@
-"""Coordinator for Zhida H5 Share."""
+"""Coordinator for 桩到家 H5 (companion to zhida_charger)."""
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import timedelta
 from typing import Any
 
 import aiohttp
-import json
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -21,6 +22,40 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _as_float(value: Any) -> float | None:
+    if value in (None, "", "--"):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _content_list(data: Any) -> list[dict[str, Any]]:
+    """Extract a list from common H5 response shapes."""
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    if isinstance(data, dict):
+        for key in ("content", "list", "records", "data"):
+            value = data.get(key)
+            if isinstance(value, list):
+                return [x for x in value if isinstance(x, dict)]
+    return []
+
+
+def _scalar_dict(data: Any, *, limit: int = 60) -> dict[str, Any]:
+    """Keep scalar fields only, avoiding giant nested attributes."""
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key, value in data.items():
+        if len(out) >= limit:
+            break
+        if value is None or isinstance(value, (str, int, float, bool)):
+            out[key] = value
+    return out
 
 
 class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -103,38 +138,277 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         except TimeoutError as err:
             raise UpdateFailed("桩到家 H5 请求超时") from err
 
+    async def _safe_post(self, path: str, body: dict[str, Any], errors: dict[str, str], label: str) -> Any:
+        try:
+            return await self._post(path, body)
+        except UpdateFailed as err:
+            errors[label] = str(err)
+            _LOGGER.warning("桩到家 H5 接口 %s 拉取失败: %s", path, err)
+            return None
+
+    async def async_set_sharing(self, enabled: bool) -> None:
+        """Turn pile sharing on/off using the same payload the H5 share page uses."""
+        detail = await self._post(
+            "/api/d1/aliMiniPro/pileShare/getSharePile",
+            {"corpNo": self.corp_no, "pileCode": self.pile_code},
+        )
+        if not isinstance(detail, dict) or not detail:
+            raise HomeAssistantError("桩到家未返回共享设置，无法切换共享状态")
+        payload = dict(detail)
+        if enabled:
+            payload["shareStatus"] = "02"
+            payload["eleclShareProtocol"] = "Y"
+        else:
+            payload["shareStatus"] = "01"
+        try:
+            await self._post("/api/d1/aliMiniPro/pileShare/updateShareStatus", payload)
+        except UpdateFailed as err:
+            raise HomeAssistantError(str(err)) from err
+        await self.async_refresh()
+
     async def _async_update_data(self) -> dict[str, Any]:
-        page = await self._post(
+        errors: dict[str, str] = {}
+        month = dt_util.now().strftime("%Y-%m")
+
+        # --- Core data: pile + sharing setting ---
+        page = await self._safe_post(
             "/api/d1/aliMiniPro/custpile/page",
             {"corpNo": self.corp_no, "pageSize": "100", "pageNum": "0"},
+            errors,
+            "pile",
         )
-        content = page.get("content") if isinstance(page, dict) else page
         pile: dict[str, Any] = {}
-        if isinstance(content, list):
-            for item in content:
-                if isinstance(item, dict) and str(item.get("pileCode")) == str(self.pile_code):
-                    pile = item
-                    break
+        for item in _content_list(page):
+            if str(item.get("pileCode")) == str(self.pile_code):
+                pile = item
+                break
 
-        month = dt_util.now().strftime("%Y-%m")
-        stats = await self._post(
+        share_setting = await self._safe_post(
+            "/api/d1/aliMiniPro/pileShare/getSharePile",
+            {"corpNo": self.corp_no, "pileCode": self.pile_code},
+            errors,
+            "share_setting",
+        )
+        if not isinstance(share_setting, dict):
+            share_setting = {}
+
+        if not pile and not share_setting:
+            raise UpdateFailed("桩到家 H5 基础数据拉取失败: " + "; ".join(errors.values()))
+
+        # --- Sharing stats ---
+        stats = await self._safe_post(
             "/api/d1/aliMiniPro/pileShare/stats",
             {"masterPhone": self.phone, "chargeMonth": month, "pileCode": self.pile_code},
+            errors,
+            "share_stats",
         )
-        if not isinstance(stats, list):
-            stats = []
-        stats = [x for x in stats if isinstance(x, dict)]
+        stats = _content_list(stats)
+
+        overall = await self._safe_post(
+            "/api/d1/aliMiniPro/pileShare/stats",
+            {
+                "masterPhone": self.phone,
+                "sharePhone": "",
+                "pileCode": "",
+                "chargeMonth": month,
+                "isEveryDay": "N",
+            },
+            errors,
+            "share_overall",
+        )
+        month_overall = _content_list(overall)[0] if _content_list(overall) else {}
+
+        daily = await self._safe_post(
+            "/api/d1/aliMiniPro/pileShare/stats",
+            {
+                "masterPhone": self.phone,
+                "sharePhone": "",
+                "pileCode": "",
+                "chargeMonth": month,
+                "isEveryDay": "Y",
+            },
+            errors,
+            "share_daily",
+        )
+        month_daily = _content_list(daily)
+
+        # --- Charging statistics / curve / peak-valley ---
+        stat_body = {"userPhone": self.phone, "pileCodes": [self.pile_code]}
+        charging_stats = await self._safe_post(
+            "/api/d1/aliMiniPro/stats/pileOrderAppStats", stat_body, errors, "charging_stats"
+        )
+        if not isinstance(charging_stats, dict):
+            charging_stats = {}
+        curve = await self._safe_post(
+            "/api/d1/aliMiniPro/stats/pileOrderAppCurve", stat_body, errors, "charging_curve"
+        )
+        if not isinstance(curve, dict):
+            curve = {}
+        peak_valley = await self._safe_post(
+            "/api/d1/aliMiniPro/stats/peakValleyPre", stat_body, errors, "peak_valley"
+        )
+        if not isinstance(peak_valley, dict):
+            peak_valley = {}
+
+        # --- Messages ---
+        notices = await self._safe_post(
+            "/api/d1/aliMiniPro/warnmsg/page",
+            {
+                "corpNo": self.corp_no,
+                "pileCode": "",
+                "userPhone": self.phone,
+                "warnTypeList": [],
+                "status": "",
+                "selectTime": "",
+                "pageSize": 20,
+                "pageNum": 0,
+            },
+            errors,
+            "notices",
+        )
+        notice_list = _content_list(notices)
+        notice_counts = await self._safe_post(
+            "/api/d1/aliMiniPro/warnMsg/getCountInfo",
+            {"corpNo": self.corp_no, "userPhone": self.phone, "pileCode": ""},
+            errors,
+            "notice_counts",
+        )
+        if not isinstance(notice_counts, dict):
+            notice_counts = {}
+
+        # --- Orders ---
+        shared_records = await self._safe_post(
+            "/api/d1/aliMiniPro/pileShare/findShareRecord",
+            {
+                "pageNum": 0,
+                "pageSize": 10,
+                "pileCode": "",
+                "chargeMonth": month,
+                "orderStatus": "",
+                "custPhone": "",
+                "isShare": "Y",
+            },
+            errors,
+            "shared_records",
+        )
+        shared_orders = _content_list(shared_records)
+
+        month_records = await self._safe_post(
+            "/api/d1/aliMiniPro/pileorder/monthRecord",
+            {
+                "pageNum": 0,
+                "pageSize": 10,
+                "custPhone": self.phone,
+                "pileCode": self.pile_code,
+                "chargeMonth": month,
+                "pileType": "01",
+                "custType": "",
+                "selectFlag": "01",
+            },
+            errors,
+            "month_records",
+        )
+        record_orders: list[dict[str, Any]] = []
+        if isinstance(month_records, list):
+            for block in month_records:
+                if isinstance(block, dict):
+                    orders = block.get("orders")
+                    if isinstance(orders, list):
+                        record_orders.extend(x for x in orders if isinstance(x, dict))
+                    elif any(k in block for k in ("chargeVal", "orderNo", "pileName")):
+                        record_orders.append(block)
+        elif isinstance(month_records, dict):
+            orders = month_records.get("orders")
+            if isinstance(orders, list):
+                record_orders.extend(x for x in orders if isinstance(x, dict))
+
+        current_order = await self._safe_post(
+            "/api/d1/aliMiniPro/pileorder/currentOrder",
+            {
+                "corpNo": self.corp_no,
+                "pileCode": self.pile_code,
+                "userPhone": self.phone,
+                "gunPort": 1,
+                "pileType": "01",
+                "orderNo": "",
+            },
+            errors,
+            "current_order",
+        )
+        if not isinstance(current_order, dict):
+            current_order = {}
+
+        # --- Shared users: whitelist + pending applications + master applications ---
+        white = await self._safe_post(
+            "/api/d1/aliMiniPro/pileShare/findWhitePage",
+            {"corpNo": self.corp_no, "pileCode": self.pile_code, "pageNum": 0, "pageSize": 100},
+            errors,
+            "white_list",
+        )
+        white_list = _content_list(white)
+        applications = await self._safe_post(
+            "/api/d1/aliMiniPro/pileShare/findApplyPage",
+            {
+                "corpNo": self.corp_no,
+                "pileCode": self.pile_code,
+                "pageNum": 0,
+                "pageSize": 100,
+                "applicationStatus": "02",
+                "isDel": "",
+            },
+            errors,
+            "applications",
+        )
+        application_list = _content_list(applications)
+        applicants = await self._safe_post(
+            "/api/d1/aliMiniPro/pileShare/findApplyByMaster",
+            {"masterPhone": self.phone},
+            errors,
+            "applicants",
+        )
+        applicant_list = _content_list(applicants)
+
+        # --- Green energy (optional personal-page stat) ---
+        green = await self._safe_post(
+            "/api/d1/aliMiniPro/greenenergy/stats",
+            {"mobile": self.phone},
+            errors,
+            "green",
+        )
+        green_stats = _content_list(green)
+        green_first = green_stats[0] if green_stats else (green if isinstance(green, dict) else {})
 
         return {
             "pile": pile,
+            "share_setting": share_setting,
             "stats": stats,
+            "month_overall": month_overall,
+            "month_daily": month_daily,
+            "charging_stats": charging_stats,
+            "curve": curve,
+            "peak_valley": peak_valley,
+            "notices": notice_list,
+            "notice_counts": notice_counts,
+            "shared_orders": shared_orders,
+            "month_record_orders": record_orders,
+            "current_order": current_order,
+            "white_list": white_list,
+            "applications": application_list,
+            "applicants": applicant_list,
+            "green_stats": green_first,
             "month": month,
+            "errors": errors,
             "updated_at": dt_util.now().isoformat(timespec="seconds"),
         }
 
+    # ---- Basic wrappers ----
     @property
     def pile(self) -> dict[str, Any]:
         return (self.data or {}).get("pile", {}) or {}
+
+    @property
+    def share_setting(self) -> dict[str, Any]:
+        return (self.data or {}).get("share_setting", {}) or {}
 
     @property
     def stats(self) -> list[dict[str, Any]]:
@@ -149,20 +423,38 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         return (self.data or {}).get("updated_at")
 
     @property
+    def errors(self) -> dict[str, str]:
+        return (self.data or {}).get("errors", {}) or {}
+
+    # ---- Sharing status ----
+    @property
     def share_status_code(self) -> str:
+        # getSharePile is the same source the H5 share page uses for on/off decisions.
+        code = str(self.share_setting.get("shareStatus") or "")
+        if code:
+            return code
+        # Fallback only when getSharePile failed.
         return str(self.pile.get("shareStatus") or "")
 
     @property
     def share_status_name(self) -> str:
         code = self.share_status_code
         if code:
+            name = self.share_setting.get("shareStatusName")
+            if name:
+                return str(name)
             return SHARE_STATUS_NAMES.get(code, code)
         return "未知"
 
     @property
     def share_enabled(self) -> bool:
-        return bool(self.pile.get("isSharePile"))
+        return self.share_status_code == "02"
 
+    @property
+    def share_status_source(self) -> str:
+        return "getSharePile" if self.share_setting.get("shareStatus") else "custpile/page"
+
+    # ---- Sharing monthly stats ----
     @property
     def shared_month_energy(self) -> float:
         return round(sum(_as_float(x.get("chargeVal")) or 0.0 for x in self.stats), 3)
@@ -184,11 +476,79 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         days = sorted(str(x.get("chargeDay")) for x in self.stats if x.get("chargeDay"))
         return days[-1] if days else None
 
+    # ---- Sharing setting summary ----
+    @property
+    def share_setting_summary(self) -> str:
+        setting = self.share_setting
+        if not setting:
+            return "未获取"
+        if str(setting.get("openAllDay") or "") == "Y":
+            hours = "全天开放"
+        else:
+            hours = str(setting.get("openSection") or "时段未设置")
+        return hours
 
-def _as_float(value: Any) -> float | None:
-    if value in (None, "", "--"):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+    # ---- Messages ----
+    @property
+    def notices(self) -> list[dict[str, Any]]:
+        return (self.data or {}).get("notices", []) or []
+
+    @property
+    def notice_counts(self) -> dict[str, Any]:
+        return (self.data or {}).get("notice_counts", {}) or {}
+
+    @property
+    def unread_count(self) -> int | None:
+        counts = self.notice_counts
+        for key in ("total", "unReadCount", "unreadCount", "noReadCount"):
+            value = _as_float(counts.get(key))
+            if value is not None:
+                return int(value)
+        unread = sum(1 for n in self.notices if str(n.get("status")) == "01")
+        return unread if self.notices else None
+
+    @property
+    def latest_notice(self) -> dict[str, Any]:
+        notices = self.notices
+        return notices[0] if notices else {}
+
+    # ---- Charging stats ----
+    @property
+    def charging_stats(self) -> dict[str, Any]:
+        return (self.data or {}).get("charging_stats", {}) or {}
+
+    @property
+    def charging_total_energy(self) -> float | None:
+        value = _as_float(self.charging_stats.get("allChargeVal"))
+        return round(value, 3) if value is not None else None
+
+    # ---- Orders ----
+    @property
+    def shared_orders(self) -> list[dict[str, Any]]:
+        return (self.data or {}).get("shared_orders", []) or []
+
+    @property
+    def month_record_orders(self) -> list[dict[str, Any]]:
+        return (self.data or {}).get("month_record_orders", []) or []
+
+    @property
+    def current_order(self) -> dict[str, Any]:
+        return (self.data or {}).get("current_order", {}) or {}
+
+    # ---- Users ----
+    @property
+    def white_list(self) -> list[dict[str, Any]]:
+        return (self.data or {}).get("white_list", []) or []
+
+    @property
+    def applications(self) -> list[dict[str, Any]]:
+        return (self.data or {}).get("applications", []) or []
+
+    @property
+    def applicants(self) -> list[dict[str, Any]]:
+        return (self.data or {}).get("applicants", []) or []
+
+    # ---- Green energy ----
+    @property
+    def green_stats(self) -> dict[str, Any]:
+        return (self.data or {}).get("green_stats", {}) or {}

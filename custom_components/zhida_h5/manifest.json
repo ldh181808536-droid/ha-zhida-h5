@@ -1,12 +1,16 @@
 {
   "domain": "zhida_h5",
   "name": "Zhida H5 Share (桩到家)",
-  "codeowners": ["@ldh181808536-droid"],
+  "codeowners": [
+    "@ldh181808536-droid"
+  ],
   "config_flow": true,
-  "dependencies": ["zhida_charger"],
+  "dependencies": [
+    "zhida_charger"
+  ],
   "documentation": "https://github.com/ldh181808536-droid/ha-zhida-h5",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/ldh181808536-droid/ha-zhida-h5/issues",
   "requirements": [],
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

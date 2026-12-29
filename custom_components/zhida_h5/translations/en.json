@@ -13,18 +13,20 @@
   },
   "entity": {
     "sensor": {
-      "share_status": {
-        "name": "Sharing status"
-      },
-      "shared_month_energy": {
-        "name": "Shared energy this month"
-      },
-      "shared_month_fee": {
-        "name": "Shared earnings this month"
-      },
-      "shared_month_count": {
-        "name": "Shared sessions this month"
-      }
+      "share_status": {"name": "Sharing status"},
+      "shared_month_energy": {"name": "Shared energy this month"},
+      "shared_month_fee": {"name": "Shared earnings this month"},
+      "shared_month_count": {"name": "Shared sessions this month"},
+      "share_setting": {"name": "Sharing settings"},
+      "unread_messages": {"name": "Unread messages"},
+      "latest_message": {"name": "Latest message"},
+      "charging_stats": {"name": "Charging statistics"},
+      "shared_orders": {"name": "Shared orders this month"},
+      "charging_records": {"name": "Charging records this month"},
+      "shared_users": {"name": "Shared users"}
+    },
+    "switch": {
+      "sharing_switch": {"name": "Sharing switch"}
     }
   }
 }

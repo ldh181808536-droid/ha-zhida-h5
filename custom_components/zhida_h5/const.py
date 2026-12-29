@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "zhida_h5"
 SOURCE_DOMAIN: Final = "zhida_charger"
-PLATFORMS: Final = ["sensor"]
+PLATFORMS: Final = ["sensor", "switch"]
 
 H5_API_BASE_URL: Final = "https://ehome.shzhida.com"
 API_TIMEOUT: Final = 15

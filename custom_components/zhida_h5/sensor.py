@@ -1,4 +1,4 @@
-"""Sensor platform for Zhida H5 Share."""
+"""Sensor platform for 桩到家 H5 companion."""
 
 from __future__ import annotations
 
@@ -14,12 +14,94 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, SOURCE_DOMAIN
-from .coordinator import ZhidaH5Coordinator
+from .coordinator import ZhidaH5Coordinator, _as_float, _scalar_dict
+
+
+def _trim(value: Any, limit: int = 250) -> str:
+    text = str(value or "").strip()
+    return text[:limit]
+
+
+def _notices_display(c: ZhidaH5Coordinator) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in c.notices[:10]:
+        out.append({
+            "time": item.get("createdWhen") or item.get("createdTime") or "",
+            "type": item.get("warnTypeName") or item.get("warnType") or "",
+            "status": item.get("status") or "",
+            "pile_status": item.get("pileStatusName") or "",
+            "content": item.get("content") or item.get("warnContent") or item.get("title") or "",
+            "warnNo": item.get("warnNo") or "",
+        })
+    return out
+
+
+def _shared_orders_display(c: ZhidaH5Coordinator) -> list[dict[str, Any]]:
+    out = []
+    for item in c.shared_orders[:10]:
+        out.append({
+            "orderNo": item.get("orderNo") or item.get("orderNumber") or "",
+            "time": item.get("chargeTime") or item.get("createdWhen") or item.get("startTime") or item.get("beginTime") or "",
+            "status": item.get("orderStatusName") or item.get("orderStatus") or "",
+            "energy": item.get("chargeVal") or item.get("totalEnergyVal") or "",
+            "fee": item.get("actPayFee") or "",
+            "duration": item.get("chargelong") or item.get("chargeLong") or "",
+            "pileName": item.get("pileName") or "",
+            "custPhone": item.get("custPhone") or item.get("sharePhone") or "",
+        })
+    return out
+
+
+def _record_orders_display(c: ZhidaH5Coordinator) -> list[dict[str, Any]]:
+    out = []
+    for item in c.month_record_orders[:10]:
+        out.append({
+            "orderNo": item.get("orderNo") or item.get("orderNumber") or "",
+            "time": item.get("chargeTime") or item.get("createdWhen") or item.get("startTime") or item.get("beginTime") or "",
+            "status": item.get("orderStatusName") or item.get("orderStatus") or "",
+            "energy": item.get("chargeVal") or item.get("totalEnergyVal") or "",
+            "fee": item.get("actPayFee") or item.get("totalFee") or "",
+            "duration": item.get("chargelong") or item.get("chargeLong") or "",
+            "pileName": item.get("pileName") or "",
+        })
+    return out
+
+
+def _users_display(c: ZhidaH5Coordinator) -> dict[str, Any]:
+    white = []
+    for item in c.white_list[:50]:
+        white.append({
+            "name": item.get("accountAply") or item.get("sharePhone") or item.get("custName") or item.get("nickName") or "",
+            "phone": item.get("contactOnline") or item.get("sharePhone") or item.get("custPhone") or "",
+            "vehicle": item.get("vehicleModelName") or "",
+            "shareWhiteId": item.get("shareWhiteId") or "",
+        })
+    apps = []
+    for item in c.applications[:50]:
+        apps.append({
+            "name": item.get("accountAply") or item.get("sharePhone") or item.get("custName") or "",
+            "phone": item.get("contactOnline") or item.get("sharePhone") or item.get("custPhone") or "",
+            "status": item.get("applicationStatusName") or item.get("applicationStatus") or "",
+            "pileCustShareId": item.get("pileCustShareId") or "",
+        })
+    masters = []
+    for item in c.applicants[:50]:
+        masters.append({
+            "name": item.get("accountAply") or item.get("masterName") or "",
+            "phone": item.get("contactOnline") or item.get("sharePhone") or item.get("masterPhone") or "",
+            "raw_key": list(item.keys())[:10],
+        })
+    return {"white_list": white, "pending_applications": apps, "master_applications": masters}
 
 
 @dataclass(frozen=True, kw_only=True)
 class ZhidaH5SensorDescription(SensorEntityDescription):
     value_fn: Callable[[ZhidaH5Coordinator], Any]
+    attrs_fn: Callable[[ZhidaH5Coordinator], dict[str, Any]] | None = None
+
+
+def _base_attrs(c: ZhidaH5Coordinator) -> dict[str, Any]:
+    return {"h5_updated_at": c.updated_at, "h5_errors": c.errors}
 
 
 SENSORS: tuple[ZhidaH5SensorDescription, ...] = (
@@ -28,6 +110,18 @@ SENSORS: tuple[ZhidaH5SensorDescription, ...] = (
         translation_key="share_status",
         icon="mdi:share-variant",
         value_fn=lambda c: c.share_status_name,
+        attrs_fn=lambda c: {
+            **_base_attrs(c),
+            "share_status": c.share_status_code,
+            "share_enabled": c.share_enabled,
+            "status_source": c.share_status_source,
+            "page_share_status": c.pile.get("shareStatus"),
+            "page_is_share_pile": c.pile.get("isSharePile"),
+            "share_month": c.month,
+            "shared_month_duration_min": c.shared_month_duration_min,
+            "shared_month_last_day": c.shared_month_last_day,
+            "shared_daily": c.data.get("month_daily", [])[:31] if c.data else [],
+        },
     ),
     ZhidaH5SensorDescription(
         key="shared_month_energy",
@@ -36,6 +130,11 @@ SENSORS: tuple[ZhidaH5SensorDescription, ...] = (
         native_unit_of_measurement="kWh",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda c: c.shared_month_energy,
+        attrs_fn=lambda c: {
+            **_base_attrs(c),
+            "month": c.month,
+            "month_overall": _scalar_dict(c.data.get("month_overall") if c.data else {}),
+        },
     ),
     ZhidaH5SensorDescription(
         key="shared_month_fee",
@@ -52,6 +151,115 @@ SENSORS: tuple[ZhidaH5SensorDescription, ...] = (
         native_unit_of_measurement="次",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda c: c.shared_month_count,
+    ),
+    ZhidaH5SensorDescription(
+        key="share_setting",
+        translation_key="share_setting",
+        icon="mdi:tune-variant",
+        value_fn=lambda c: c.share_setting_summary,
+        attrs_fn=lambda c: {
+            **_base_attrs(c),
+            "share_status": c.share_status_code,
+            "share_status_name": c.share_status_name,
+            "rated_power_kw": c.share_setting.get("ratedPower"),
+            "electricity_price_setting": c.share_setting.get("elecSet"),
+            "open_all_day": c.share_setting.get("openAllDay"),
+            "open_section": c.share_setting.get("openSection"),
+            "cyclic_way": c.share_setting.get("cyclicWay"),
+            "park_tactic": c.share_setting.get("parkTactic"),
+            "community_tactic": c.share_setting.get("communityTactic"),
+            "contact_name": c.share_setting.get("contactName"),
+            "contact_phone": c.share_setting.get("contactPhone"),
+            "community_name": c.share_setting.get("communityName"),
+            "address": c.share_setting.get("addressDetail"),
+            "pile_status_name": c.share_setting.get("pileStatusName"),
+            "share_protocol": c.share_setting.get("eleclShareProtocol"),
+            "raw_keys": list(c.share_setting.keys()),
+        },
+    ),
+    ZhidaH5SensorDescription(
+        key="unread_messages",
+        translation_key="unread_messages",
+        icon="mdi:bell-badge-outline",
+        value_fn=lambda c: c.unread_count,
+        attrs_fn=lambda c: {
+            **_base_attrs(c),
+            "counts": c.notice_counts,
+            "notices": _notices_display(c),
+        },
+    ),
+    ZhidaH5SensorDescription(
+        key="latest_message",
+        translation_key="latest_message",
+        icon="mdi:message-text-outline",
+        value_fn=lambda c: _trim(c.latest_notice.get("content") or c.latest_notice.get("warnContent") or c.latest_notice.get("title") or "暂无消息"),
+        attrs_fn=lambda c: {
+            **_base_attrs(c),
+            "created_when": c.latest_notice.get("createdWhen"),
+            "warn_type": c.latest_notice.get("warnType"),
+            "status": c.latest_notice.get("status"),
+            "pile_status": c.latest_notice.get("pileStatusName"),
+            "raw_keys": list(c.latest_notice.keys())[:30],
+        },
+    ),
+    ZhidaH5SensorDescription(
+        key="charging_stats",
+        translation_key="charging_stats",
+        icon="mdi:counter",
+        native_unit_of_measurement="kWh",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda c: c.charging_total_energy,
+        attrs_fn=lambda c: {
+            **_base_attrs(c),
+            "stats": _scalar_dict(c.charging_stats),
+            "curve": c.data.get("curve", {}) if c.data else {},
+            "peak_valley": c.data.get("peak_valley", {}) if c.data else {},
+            "current_order": _scalar_dict(c.current_order),
+            "green_energy": _scalar_dict(c.green_stats),
+        },
+    ),
+    ZhidaH5SensorDescription(
+        key="shared_orders",
+        translation_key="shared_orders",
+        icon="mdi:receipt-text-outline",
+        native_unit_of_measurement="笔",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda c: len(c.shared_orders),
+        attrs_fn=lambda c: {
+            **_base_attrs(c),
+            "month": c.month,
+            "orders": _shared_orders_display(c),
+            "raw_keys": list(c.shared_orders[0].keys())[:20] if c.shared_orders else [],
+        },
+    ),
+    ZhidaH5SensorDescription(
+        key="charging_records",
+        translation_key="charging_records",
+        icon="mdi:list-box-outline",
+        native_unit_of_measurement="笔",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda c: len(c.month_record_orders),
+        attrs_fn=lambda c: {
+            **_base_attrs(c),
+            "month": c.month,
+            "orders": _record_orders_display(c),
+            "raw_keys": list(c.month_record_orders[0].keys())[:20] if c.month_record_orders else [],
+        },
+    ),
+    ZhidaH5SensorDescription(
+        key="shared_users",
+        translation_key="shared_users",
+        icon="mdi:account-group-outline",
+        native_unit_of_measurement="人",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda c: len(c.white_list),
+        attrs_fn=lambda c: {
+            **_base_attrs(c),
+            "white_count": len(c.white_list),
+            "pending_application_count": len(c.applications),
+            "master_application_count": len(c.applicants),
+            **_users_display(c),
+        },
     ),
 )
 
@@ -91,13 +299,5 @@ class ZhidaH5Sensor(CoordinatorEntity[ZhidaH5Coordinator], SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        c = self.coordinator
-        attrs = {
-            "share_status": c.share_status_code,
-            "share_enabled": c.share_enabled,
-            "share_month": c.month,
-            "shared_month_duration_min": c.shared_month_duration_min,
-            "shared_month_last_day": c.shared_month_last_day,
-            "h5_updated_at": c.updated_at,
-        }
-        return attrs
+        fn = self.entity_description.attrs_fn
+        return fn(self.coordinator) if fn else {}
