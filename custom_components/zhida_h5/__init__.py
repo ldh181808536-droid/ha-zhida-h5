@@ -5,7 +5,7 @@ from __future__ import annotations
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -49,6 +49,36 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {"coordinator": coordinator}
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    if not hass.services.has_service(DOMAIN, "probe_share"):
+        async def _async_probe_share(call: ServiceCall) -> dict:
+            out: dict = {}
+            candidates = [coordinator.pile_code, "PT20240927110040uDjT", "VKIM56oUERFTPDVISPNoFUXQDI"]
+            for code in candidates:
+                try:
+                    d = await coordinator._post(
+                        "/api/d1/aliMiniPro/pileShare/getSharePile",
+                        {"corpNo": coordinator.corp_no, "pileCode": code},
+                    )
+                    out[code] = {
+                        k: d.get(k)
+                        for k in (
+                            "pileCode", "pileNo", "shareStatus", "shareStatusName",
+                            "contactName", "contactPhone", "elecSet", "openAllDay",
+                            "openSection", "cyclicWay", "parkTactic", "communityTactic",
+                            "masterPhone", "userPhone", "pileCustShareEntity",
+                        )
+                    } if isinstance(d, dict) else d
+                except Exception as err:  # noqa: BLE001
+                    out[code] = f"ERR {err}"
+            return out
+
+        hass.services.async_register(
+            DOMAIN,
+            "probe_share",
+            _async_probe_share,
+            schema=vol.Schema({}),
+            supports_response=SupportsResponse.ONLY,
+        )
     if not hass.services.has_service(DOMAIN, SERVICE_SET_SHARE_SETTING):
         async def _async_set_share_setting(call: ServiceCall) -> None:
             try:
