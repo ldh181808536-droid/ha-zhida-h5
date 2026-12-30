@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
@@ -164,6 +166,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     ali_token = str(login_data.get("aliAccessToken") or "")
                     if not ali_token:
                         return {"ok": False, "error": "login has no aliAccessToken", "keys": sorted(login_data)}
+                    def _jwt_claims(tok: str) -> dict:
+                        try:
+                            import base64 as _b64
+                            seg = tok.strip().split(" ")[-1].split(".")[1]
+                            seg += "=" * (-len(seg) % 4)
+                            obj = json.loads(_b64.urlsafe_b64decode(seg))
+                            return {k: v for k, v in obj.items() if k in ("exp", "phone", "userPhone", "loginType", "sub", "userId", "custNo", "aliUserId")}
+                        except Exception as exc:  # noqa: BLE001
+                            return {"err": str(exc)[:80]}
+                    return {"ok": True, "meta": {
+                        "access_len": len(str(login_data.get("accessToken") or "")),
+                        "ali_len": len(ali_token),
+                        "same": str(login_data.get("accessToken") or "") == ali_token,
+                        "access_claims": _jwt_claims(str(login_data.get("accessToken") or "")),
+                        "ali_claims": _jwt_claims(ali_token),
+                    }, "data": {"status": login_payload.get("status"), "msg": login_payload.get("msg")}}
                     async with coordinator._session.post(
                         f"{H5_API_BASE_URL}{path}",
                         json=body,
