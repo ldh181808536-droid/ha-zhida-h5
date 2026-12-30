@@ -143,6 +143,40 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 if target == "app":
                     _, payload = await coordinator.source_api._raw_request(path, body)
                     return {"ok": True, "data": payload}
+                if target == "ali":
+                    import aiohttp
+                    from .const import API_TIMEOUT, H5_API_BASE_URL
+                    from custom_components.zhida_charger.api import _encrypt_password
+                    login_body = {
+                        "corpNo": coordinator.corp_no,
+                        "userPhone": coordinator.source_api.phone,
+                        "userPassword": _encrypt_password(coordinator.source_api._password),
+                        "loginType": "SZAPP",
+                    }
+                    async with coordinator._session.post(
+                        f"{H5_API_BASE_URL}/api/login",
+                        json=login_body,
+                        headers={"Content-Type": "application/json; charset=utf-8", "User-Agent": "okhttp/4.8.1"},
+                        timeout=aiohttp.ClientTimeout(total=API_TIMEOUT),
+                    ) as resp:
+                        login_payload = await resp.json(content_type=None)
+                    login_data = (login_payload or {}).get("data") or {}
+                    ali_token = str(login_data.get("aliAccessToken") or "")
+                    if not ali_token:
+                        return {"ok": False, "error": "login has no aliAccessToken", "keys": sorted(login_data)}
+                    async with coordinator._session.post(
+                        f"{H5_API_BASE_URL}{path}",
+                        json=body,
+                        headers={
+                            "Content-Type": "application/json; charset=utf-8",
+                            "User-Agent": "okhttp/4.8.1",
+                            "Accept-Encoding": "identity",
+                            "Authorization": f"ZD {ali_token}",
+                        },
+                        timeout=aiohttp.ClientTimeout(total=API_TIMEOUT),
+                    ) as resp:
+                        payload = await resp.json(content_type=None)
+                    return {"ok": True, "data": payload}
                 data = await coordinator._post(path, body)
                 return {"ok": True, "data": data}
             except Exception as err:  # noqa: BLE001
