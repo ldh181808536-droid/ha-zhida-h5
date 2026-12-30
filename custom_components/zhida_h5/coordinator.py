@@ -175,21 +175,23 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         return missing
 
     async def async_set_sharing(self, enabled: bool) -> None:
-        """Turn pile sharing on/off using the same payload the H5 share page uses."""
+        """Turn pile sharing on/off using the same endpoint the personal site uses.
+
+        The personal-site ``getSharePile`` endpoint returns an empty template for
+        some accounts even while sharing is actually enabled and configured in
+        the App, so we do not use it as a gate for missing fields.  The pile
+        record from ``custpile/page`` is the authoritative current state.
+        """
         detail = await self._post(
             "/api/d1/aliMiniPro/pileShare/getSharePile",
             {"corpNo": self.corp_no, "pileCode": self.pile_code},
         )
         if not isinstance(detail, dict) or not detail:
-            raise HomeAssistantError("桩到家未返回共享设置，无法切换共享状态")
+            detail = {}
         payload = dict(detail)
+        payload["corpNo"] = self.corp_no
+        payload["pileCode"] = self.pile_code
         if enabled:
-            missing = self.missing_share_setting_fields(detail)
-            if missing:
-                raise HomeAssistantError(
-                    "共享设置还没完善（缺少：" + "、".join(missing)
-                    + "），请先在桩到家 App 完成共享设置，或调用服务 zhida_h5.set_share_setting"
-                )
             payload["shareStatus"] = "02"
             payload["eleclShareProtocol"] = "Y"
         else:
@@ -531,12 +533,13 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ---- Sharing status ----
     @property
     def share_status_code(self) -> str:
-        # getSharePile is the same source the H5 share page uses for on/off decisions.
-        code = str(self.share_setting.get("shareStatus") or "")
+        # custpile/page reflects the real shared state shown in the personal site
+        # (and is updated by the App / mini-program).  getSharePile may return an
+        # empty template with a default "01" even when sharing is enabled.
+        code = str(self.pile.get("shareStatus") or "")
         if code:
             return code
-        # Fallback only when getSharePile failed.
-        return str(self.pile.get("shareStatus") or "")
+        return str(self.share_setting.get("shareStatus") or "")
 
     @property
     def share_status_name(self) -> str:
@@ -554,7 +557,7 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @property
     def share_status_source(self) -> str:
-        return "getSharePile" if self.share_setting.get("shareStatus") else "custpile/page"
+        return "custpile/page" if self.pile.get("shareStatus") else "getSharePile"
 
     # ---- Sharing monthly stats ----
     @property
@@ -582,8 +585,17 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
     @property
     def share_setting_summary(self) -> str:
         setting = self.share_setting
-        if not setting:
-            return "未获取"
+        # Some accounts receive an empty template from getSharePile even though
+        # sharing is configured and enabled.  Prefer the actual pile state then.
+        if not setting or not any(
+            str(setting.get(k) or "").strip()
+            for k in ("contactName", "contactPhone", "elecSet", "parkTactic", "communityTactic")
+        ):
+            if self.share_enabled:
+                return "共享中"
+            if not setting:
+                return "未获取"
+            return "未配置"
         if self.missing_share_setting_fields(setting):
             return "未配置"
         if str(setting.get("openAllDay") or "") == "Y":

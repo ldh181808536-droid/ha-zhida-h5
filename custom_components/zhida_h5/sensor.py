@@ -182,9 +182,17 @@ SENSORS: tuple[ZhidaH5SensorDescription, ...] = (
             "contact_phone": c.share_setting.get("contactPhone") or "未配置",
             "community_name": c.share_setting.get("communityName") or "",
             "address": c.share_setting.get("addressDetail") or "",
-            "pile_status_name": c.share_setting.get("pileStatusName"),
-            "share_protocol": c.share_setting.get("eleclShareProtocol") or "未配置",
-            "missing_fields": c.missing_share_setting_fields(c.share_setting) if c.share_setting else ["共享设置"],
+            "pile_status_name": c.share_setting.get("pileStatusName") or c.pile.get("pileStatusDetailName"),
+            "share_protocol": c.share_setting.get("eleclShareProtocol") or ("Y" if c.share_enabled else "未配置"),
+            "share_detail_available": bool(
+                str(c.share_setting.get("contactName") or "").strip()
+                or str(c.share_setting.get("contactPhone") or "").strip()
+                or str(c.share_setting.get("elecSet") or "").strip()
+            ),
+            "missing_fields": (
+                [] if c.share_enabled and not str(c.share_setting.get("contactName") or "").strip()
+                else c.missing_share_setting_fields(c.share_setting) if c.share_setting else ["共享设置"]
+            ),
             "pile_cust_share_entity": c.share_setting.get("pileCustShareEntity"),
             "raw_share_setting": c.share_setting,
         },
