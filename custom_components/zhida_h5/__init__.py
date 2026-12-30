@@ -141,11 +141,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             target = str(call.data.get("target") or "h5")
             try:
                 if target == "raw":
+                    import aiohttp as _aiohttp
                     async with coordinator._session.post(
                         f"https://ehome.shzhida.com{path}",
                         json=body,
                         headers=coordinator._headers(),
-                        timeout=aiohttp.ClientTimeout(total=30),
+                        timeout=_aiohttp.ClientTimeout(total=30),
                     ) as response:
                         text = await response.text()
                         return {
