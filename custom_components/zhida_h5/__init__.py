@@ -142,6 +142,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             body = dict(call.data.get("body") or {})
             target = str(call.data.get("target") or "h5")
             try:
+                if target == "hc":
+                    import aiohttp
+                    from .const import API_TIMEOUT
+                    async with coordinator._session.post(
+                        f"https://homecharge.shzhida.com{path}",
+                        json=body,
+                        headers=coordinator._headers(),
+                        timeout=aiohttp.ClientTimeout(total=API_TIMEOUT),
+                    ) as resp:
+                        txt = await resp.text()
+                        try:
+                            return {"ok": True, "status": resp.status, "data": json.loads(txt)}
+                        except Exception:
+                            return {"ok": True, "status": resp.status, "text": txt[:200]}
                 if target == "login07":
                     import aiohttp
                     from .const import API_TIMEOUT, H5_API_BASE_URL
