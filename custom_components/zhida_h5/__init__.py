@@ -142,6 +142,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             body = dict(call.data.get("body") or {})
             target = str(call.data.get("target") or "h5")
             try:
+                if target == "inspect":
+                    import base64 as _b64
+                    tok = str(getattr(coordinator.source_api, "token", "") or "")
+                    seg = tok.strip().split(" ")[-1].split(".")[1]
+                    seg += "=" * (-len(seg) % 4)
+                    claims = json.loads(_b64.urlsafe_b64decode(seg))
+                    return {"ok": True, "meta": {"len": len(tok), "keys": sorted(claims), "claims": claims}}
                 if target == "app":
                     _, payload = await coordinator.source_api._raw_request(path, body)
                     return {"ok": True, "data": payload}
