@@ -177,11 +177,15 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_set_sharing(self, enabled: bool) -> None:
         """Turn pile sharing on/off using the same endpoint the personal site uses.
 
-        The personal-site ``getSharePile`` endpoint returns an empty template for
-        some accounts even while sharing is actually enabled and configured in
-        the App, so we do not use it as a gate for missing fields.  The pile
-        record from ``custpile/page`` is the authoritative current state.
+        ``custpile/page`` is authoritative for the real sharing state.  Avoid
+        calling the legacy ``pileShare`` endpoint when the pile is already in
+        the requested state: for accounts migrated to the new sharing mode that
+        endpoint may reject an enable request with "请完善共享设置" even while
+        ``custpile/page`` reports shareStatus=02.  A redundant turn_on must be a
+        no-op instead of surfacing a stale error in Home Assistant.
         """
+        if self.share_enabled == enabled:
+            return
         detail = await self._post(
             "/api/d1/aliMiniPro/pileShare/getSharePile",
             {"corpNo": self.corp_no, "pileCode": self.pile_code},
