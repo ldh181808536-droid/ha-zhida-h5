@@ -142,6 +142,37 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             body = dict(call.data.get("body") or {})
             target = str(call.data.get("target") or "h5")
             try:
+                if target == "login07":
+                    import aiohttp
+                    from .const import API_TIMEOUT, H5_API_BASE_URL
+                    from custom_components.zhida_charger.api import _encrypt_password
+                    out = []
+                    for i, extra in enumerate([
+                        {"userPhone": coordinator.source_api.phone, "userPassword": _encrypt_password(coordinator.source_api._password)},
+                        {"userPhone": coordinator.source_api.phone, "userPassword": _encrypt_password(coordinator.source_api._password), "authCode": "", "encryptedData": "", "deviceNo": "01"},
+                    ], 1):
+                        body_login = {"corpNo": coordinator.corp_no, "loginType": "07"}
+                        body_login.update(extra)
+                        async with coordinator._session.post(f"{H5_API_BASE_URL}/api/login", json=body_login, headers={"Content-Type": "application/json; charset=utf-8", "User-Agent": "okhttp/4.8.1"}, timeout=aiohttp.ClientTimeout(total=API_TIMEOUT)) as resp:
+                            try:
+                                po = await resp.json(content_type=None)
+                            except Exception:
+                                po = {"raw": (await resp.text())[:150]}
+                        d = (po or {}).get("data") if isinstance(po, dict) else None
+                        meta = {"status": (po or {}).get("status"), "msg": (po or {}).get("msg") or (po or {}).get("message")}
+                        if isinstance(d, dict):
+                            token = str(d.get("aliAccessToken") or "")
+                            if token:
+                                import base64 as _b64
+                                try:
+                                    seg = token.strip().split(" ")[-1].split(".")[1]; seg += "=" * (-len(seg) % 4)
+                                    claims = json.loads(_b64.urlsafe_b64decode(seg))
+                                    meta["claims"] = claims.get("sub")
+                                    meta["len"] = len(token)
+                                except Exception as exc:
+                                    meta["decode_err"] = str(exc)[:60]
+                        out.append(meta)
+                    return {"ok": True, "meta": out}
                 if target == "getdoc":
                     import aiohttp
                     from .const import API_TIMEOUT, H5_API_BASE_URL
