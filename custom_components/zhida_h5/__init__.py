@@ -171,7 +171,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                             "Content-Type": "application/json; charset=utf-8",
                             "User-Agent": "okhttp/4.8.1",
                             "Accept-Encoding": "identity",
-                            "Authorization": f"ZD {ali_token}",
+                            "Authorization": ali_token,
                         },
                         timeout=aiohttp.ClientTimeout(total=API_TIMEOUT),
                     ) as resp:
