@@ -142,6 +142,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             body = dict(call.data.get("body") or {})
             target = str(call.data.get("target") or "h5")
             try:
+                if target == "getdoc":
+                    import aiohttp
+                    from .const import API_TIMEOUT, H5_API_BASE_URL
+                    async with coordinator._session.get(
+                        f"{H5_API_BASE_URL}{path}",
+                        headers={**coordinator._headers(), "Accept": "*/*"},
+                        timeout=aiohttp.ClientTimeout(total=API_TIMEOUT),
+                    ) as resp:
+                        text = await resp.text()
+                        status = resp.status
+                    hits = []
+                    try:
+                        doc = json.loads(text)
+                        paths = doc.get("paths") or {}
+                        hits = [k for k in paths if any(w in k.lower() for w in ("share", "pile", "cust"))]
+                        return {"ok": True, "status": status, "count": len(paths), "hits": hits, "title": doc.get("info")}
+                    except Exception:
+                        return {"ok": True, "status": status, "text": text[:500]}
                 if target == "inspect":
                     import base64 as _b64
                     tok = str(getattr(coordinator.source_api, "token", "") or "")
