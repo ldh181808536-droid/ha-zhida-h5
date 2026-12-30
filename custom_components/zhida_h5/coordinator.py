@@ -374,8 +374,8 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             "/api/d1/aliMiniPro/pileShare/findShareRecord",
             {
                 "pageNum": 0,
-                "pageSize": 10,
-                "pileCode": "",
+                "pageSize": 20,
+                "pileCode": self.pile_code,
                 "chargeMonth": month,
                 "orderStatus": "",
                 "custPhone": "",
@@ -385,6 +385,12 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             "shared_records",
         )
         shared_orders = _content_list(shared_records)
+        # 接口按 pileCode 过滤后仍做一次本地兜底，只保留本桩订单
+        if self.pile_code:
+            shared_orders = [
+                x for x in shared_orders
+                if not x.get("pileCode") or str(x.get("pileCode")) == str(self.pile_code)
+            ]
 
         month_records = await self._safe_post(
             "/api/d1/aliMiniPro/pileorder/monthRecord",
