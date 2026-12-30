@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import timedelta
@@ -175,34 +176,37 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         return missing
 
     async def async_set_sharing(self, enabled: bool) -> None:
-        """Turn pile sharing on/off using the same endpoint the personal site uses.
+        """Turn pile sharing on/off via the new deviceShareApp endpoint.
 
-        ``custpile/page`` is authoritative for the real sharing state.  Avoid
-        calling the legacy ``pileShare`` endpoint when the pile is already in
-        the requested state: for accounts migrated to the new sharing mode that
-        endpoint may reject an enable request with "请完善共享设置" even while
-        ``custpile/page`` reports shareStatus=02.  A redundant turn_on must be a
-        no-op instead of surfacing a stale error in Home Assistant.
+        Piles migrated to the new 桩到家 platform keep their sharing config in a
+        new table that only ``deviceShareApp`` reads/writes (verified by packet
+        capture of the Alipay mini-program).  ``shareMode`` is ``SHARE`` when
+        shared and ``SELF`` when self-use only.  The server rate-limits rapid
+        toggles with "操作频繁,请稍后再试"; retry once after a short wait.
         """
         if self.share_enabled == enabled:
             return
-        detail = await self._post(
-            "/api/d1/aliMiniPro/pileShare/getSharePile",
-            {"corpNo": self.corp_no, "pileCode": self.pile_code},
-        )
-        if not isinstance(detail, dict) or not detail:
-            detail = {}
-        payload = dict(detail)
-        payload["corpNo"] = self.corp_no
-        payload["pileCode"] = self.pile_code
-        if enabled:
-            payload["shareStatus"] = "02"
-            payload["eleclShareProtocol"] = "Y"
-        else:
-            payload["shareStatus"] = "01"
+        payload = {
+            "deviceCode": self.pile_code,
+            "shareMode": "SHARE" if enabled else "SELF",
+            "deviceType": "CHARGE_POINT",
+            "selfUseType": "LONG_TERM",
+        }
+        path = "/api/d1/deviceShareApp/deviceShareBasicInfo/updateShareMode"
         try:
-            await self._post("/api/d1/aliMiniPro/pileShare/updateShareStatus", payload)
+            try:
+                await self._post(path, payload)
+            except UpdateFailed as err:
+                if "频繁" not in str(err):
+                    raise
+                _LOGGER.warning("切换共享被限流，20 秒后重试一次")
+                await asyncio.sleep(20)
+                await self._post(path, payload)
         except UpdateFailed as err:
+            if "频繁" in str(err):
+                raise HomeAssistantError(
+                    "桩到家服务端限流（操作频繁），请一分钟后再试一次"
+                ) from err
             raise HomeAssistantError(str(err)) from err
         await self.async_refresh()
 
@@ -270,6 +274,16 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         if not isinstance(share_setting, dict):
             share_setting = {}
+
+        # New platform sharing config (authoritative for migrated piles).
+        share_dev = await self._safe_post(
+            "/api/d1/deviceShareApp/deviceShareBasicInfo/findShareDevByCode",
+            {"deviceCode": self.pile_code, "deviceType": "CHARGE_POINT"},
+            errors,
+            "share_dev",
+        )
+        if not isinstance(share_dev, dict):
+            share_dev = {}
 
         if not pile and not share_setting:
             raise UpdateFailed("桩到家 H5 基础数据拉取失败: " + "; ".join(errors.values()))
@@ -487,6 +501,7 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         return {
             "pile": pile,
             "share_setting": share_setting,
+            "share_dev": share_dev,
             "stats": stats,
             "month_overall": month_overall,
             "month_daily": month_daily,
@@ -519,6 +534,10 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         return (self.data or {}).get("share_setting", {}) or {}
 
     @property
+    def share_dev(self) -> dict[str, Any]:
+        return (self.data or {}).get("share_dev", {}) or {}
+
+    @property
     def stats(self) -> list[dict[str, Any]]:
         return (self.data or {}).get("stats", []) or []
 
@@ -537,6 +556,12 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ---- Sharing status ----
     @property
     def share_status_code(self) -> str:
+        # The new deviceShareApp endpoint is authoritative for piles migrated to
+        # the new platform: shareMode "SHARE" = shared, "SELF" = self-use only.
+        # Fall back to the legacy custpile/getSharePile fields when unavailable.
+        mode = str(self.share_dev.get("shareMode") or "")
+        if mode:
+            return "02" if mode == "SHARE" else "01"
         # custpile/page reflects the real shared state shown in the personal site
         # (and is updated by the App / mini-program).  getSharePile may return an
         # empty template with a default "01" even when sharing is enabled.
@@ -565,6 +590,8 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @property
     def share_status_source(self) -> str:
+        if self.share_dev.get("shareMode"):
+            return "deviceShareApp/findShareDevByCode"
         return "custpile/page" if self.pile.get("shareStatus") else "getSharePile"
 
     # ---- Sharing monthly stats ----
@@ -599,6 +626,9 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             str(setting.get(k) or "").strip()
             for k in ("contactName", "contactPhone", "elecSet", "parkTactic", "communityTactic")
         ):
+            dev = self.share_dev
+            if dev.get("shareStationName"):
+                return "已配置（新平台）"
             if self.share_enabled:
                 return "共享中"
             if not setting:
