@@ -134,48 +134,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             schema=vol.Schema({}),
             supports_response=SupportsResponse.ONLY,
         )
-    if not hass.services.has_service(DOMAIN, "debug_post"):
-        async def _async_debug_post(call: ServiceCall) -> dict:
-            path = str(call.data.get("path") or "")
-            body = dict(call.data.get("body") or {})
-            target = str(call.data.get("target") or "h5")
-            try:
-                if target == "raw":
-                    import aiohttp as _aiohttp
-                    async with coordinator._session.post(
-                        f"https://ehome.shzhida.com{path}",
-                        json=body,
-                        headers=coordinator._headers(),
-                        timeout=_aiohttp.ClientTimeout(total=30),
-                    ) as response:
-                        text = await response.text()
-                        return {
-                            "ok": True,
-                            "http": response.status,
-                            "ctype": response.headers.get("Content-Type", ""),
-                            "text": text[:2000],
-                        }
-                if target == "app":
-                    _, payload = await coordinator.source_api._raw_request(path, body)
-                    return {"ok": True, "data": payload}
-                data = await coordinator._post(path, body)
-                return {"ok": True, "data": data}
-            except Exception as err:  # noqa: BLE001
-                return {"ok": False, "error": str(err)}
-
-        hass.services.async_register(
-            DOMAIN,
-            "debug_post",
-            _async_debug_post,
-            schema=vol.Schema(
-                {
-                    vol.Required("path"): str,
-                    vol.Optional("body", default={}): dict,
-                    vol.Optional("target", default="h5"): str,
-                }
-            ),
-            supports_response=SupportsResponse.ONLY,
-        )
     if not hass.services.has_service(DOMAIN, SERVICE_SET_SHARE_SETTING):
         async def _async_set_share_setting(call: ServiceCall) -> None:
             try:
