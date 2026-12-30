@@ -545,6 +545,10 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
     def share_status_name(self) -> str:
         code = self.share_status_code
         if code:
+            # getSharePile may be an empty template whose shareStatusName is a
+            # stale "未共享"; when we are reading custpile/page, map locally.
+            if self.pile.get("shareStatus"):
+                return SHARE_STATUS_NAMES.get(code, code)
             name = self.share_setting.get("shareStatusName")
             if name:
                 return str(name)

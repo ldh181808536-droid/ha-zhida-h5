@@ -101,6 +101,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     } if isinstance(d, dict) else d
                 except Exception as err:  # noqa: BLE001
                     out["h5+" + ",".join(extra.keys())] = "ERR " + str(err)[:120]
+            extra_reads = (
+                ("custInfo", "/api/d1/aliMiniPro/cust/custInfo", {"userPhone": coordinator.phone}),
+                ("pileInfo", "/api/d1/aliMiniPro/pile/info", {"pileCode": coordinator.pile_code}),
+                (
+                    "shareBasicInfo",
+                    "/api/d1/webRequest/device/getSharePileBasicInfo",
+                    {"deviceCode": coordinator.pile_code, "deviceType": "CHARGE_POINT"},
+                ),
+                (
+                    "sharePriceTime",
+                    "/api/d1/webRequest/device/getSharePriceTime",
+                    {"deviceCode": coordinator.pile_code, "deviceType": "CHARGE_POINT"},
+                ),
+                (
+                    "shareTimeSlot",
+                    "/api/d1/webRequest/device/findTimeSlotByDeviceCode",
+                    {"deviceCode": coordinator.pile_code, "deviceType": "CHARGE_POINT"},
+                ),
+            )
+            for label, path, body in extra_reads:
+                try:
+                    out["read:" + label] = await coordinator._post(path, body)
+                except Exception as err:  # noqa: BLE001
+                    out["read:" + label] = "ERR " + str(err)[:200]
             return out
 
         hass.services.async_register(
