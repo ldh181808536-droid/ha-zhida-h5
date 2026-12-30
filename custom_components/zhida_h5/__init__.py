@@ -140,6 +140,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             body = dict(call.data.get("body") or {})
             target = str(call.data.get("target") or "h5")
             try:
+                if target == "raw":
+                    async with coordinator._session.post(
+                        f"https://ehome.shzhida.com{path}",
+                        json=body,
+                        headers=coordinator._headers(),
+                        timeout=aiohttp.ClientTimeout(total=30),
+                    ) as response:
+                        text = await response.text()
+                        return {
+                            "ok": True,
+                            "http": response.status,
+                            "ctype": response.headers.get("Content-Type", ""),
+                            "text": text[:2000],
+                        }
                 if target == "app":
                     _, payload = await coordinator.source_api._raw_request(path, body)
                     return {"ok": True, "data": payload}
