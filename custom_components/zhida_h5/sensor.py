@@ -112,6 +112,58 @@ def _base_attrs(c: ZhidaH5Coordinator) -> dict[str, Any]:
     return {"h5_updated_at": c.updated_at, "h5_errors": c.errors}
 
 
+def _share_setting_attrs(c: ZhidaH5Coordinator) -> dict[str, Any]:
+    setting = c.effective_share_setting
+    park_tactic = str(setting.get("parkTactic") or "")
+    community_tactic = str(setting.get("communityTactic") or "")
+    park_names = {"01": "免费停车", "02": "限时免费", "03": "停车收费"}
+    community_names = {
+        "01": "对外开放",
+        "OPEN": "对外开放",
+        "02": "对外不开放",
+        "CLOSE": "对外不开放",
+        "CLOSED": "对外不开放",
+        "NOT_OPEN": "对外不开放",
+        "NO": "对外不开放",
+    }
+    price_type = str(setting.get("priceType") or "")
+    price_type_names = {"USER_DEF": "自定义分时电价", "PLATFORM": "平台电价"}
+    missing = []
+    if c.share_detail_available:
+        missing = c.missing_share_setting_fields(setting) if setting else ["共享设置"]
+    return {
+        **_base_attrs(c),
+        "share_status": c.share_status_code,
+        "share_status_name": c.share_status_name,
+        "rated_power_kw": setting.get("ratedPower"),
+        "electricity_price_setting": setting.get("elecSet") or "",
+        "price_type": price_type,
+        "price_type_name": price_type_names.get(price_type, price_type or "未配置"),
+        "customize_price_list": setting.get("customizeList") or [],
+        "open_all_day": setting.get("openAllDay") or "",
+        "open_section": setting.get("openSection") or "",
+        "cyclic_way": setting.get("cyclicWay") or "",
+        "weekly_schedule": setting.get("weeklySchedule") or [],
+        "park_tactic": park_tactic,
+        "park_tactic_name": park_names.get(park_tactic, park_tactic or "未配置"),
+        "park_tactic_desc": setting.get("parkTracticDesc") or "",
+        "community_tactic": community_tactic,
+        "community_tactic_name": community_names.get(community_tactic, community_tactic or "未配置"),
+        "contact_name": setting.get("contactName") or "未配置",
+        "contact_phone": setting.get("contactPhone") or "未配置",
+        "community_name": setting.get("communityName") or "",
+        "address": setting.get("addressDetail") or "",
+        "park_space": setting.get("parkSpace") or "",
+        "pile_status_name": setting.get("pileStatusName") or c.pile.get("pileStatusDetailName"),
+        "share_protocol": setting.get("eleclShareProtocol") or ("Y" if c.share_enabled else "未配置"),
+        "share_detail_available": c.share_detail_available,
+        "missing_fields": missing,
+        "pile_cust_share_entity": setting.get("pileCustShareEntity"),
+        "raw_share_setting": c.share_setting,
+        "raw_share_dev": c.raw_share_dev,
+    }
+
+
 SENSORS: tuple[ZhidaH5SensorDescription, ...] = (
     ZhidaH5SensorDescription(
         key="share_status",
@@ -165,37 +217,7 @@ SENSORS: tuple[ZhidaH5SensorDescription, ...] = (
         translation_key="share_setting",
         icon="mdi:tune-variant",
         value_fn=lambda c: c.share_setting_summary,
-        attrs_fn=lambda c: {
-            **_base_attrs(c),
-            "share_status": c.share_status_code,
-            "share_status_name": c.share_status_name,
-            "rated_power_kw": c.share_setting.get("ratedPower"),
-            "electricity_price_setting": c.share_setting.get("elecSet"),
-            "open_all_day": c.share_setting.get("openAllDay"),
-            "open_section": c.share_setting.get("openSection"),
-            "cyclic_way": c.share_setting.get("cyclicWay"),
-            "park_tactic": c.share_setting.get("parkTactic"),
-            "park_tactic_name": {"01": "免费停车", "02": "限时免费", "03": "停车收费"}.get(str(c.share_setting.get("parkTactic") or ""), "未配置"),
-            "community_tactic": c.share_setting.get("communityTactic"),
-            "community_tactic_name": {"01": "对外开放", "02": "对外不开放"}.get(str(c.share_setting.get("communityTactic") or ""), "未配置"),
-            "contact_name": c.share_setting.get("contactName") or "未配置",
-            "contact_phone": c.share_setting.get("contactPhone") or "未配置",
-            "community_name": c.share_setting.get("communityName") or "",
-            "address": c.share_setting.get("addressDetail") or "",
-            "pile_status_name": c.share_setting.get("pileStatusName") or c.pile.get("pileStatusDetailName"),
-            "share_protocol": c.share_setting.get("eleclShareProtocol") or ("Y" if c.share_enabled else "未配置"),
-            "share_detail_available": bool(
-                str(c.share_setting.get("contactName") or "").strip()
-                or str(c.share_setting.get("contactPhone") or "").strip()
-                or str(c.share_setting.get("elecSet") or "").strip()
-            ),
-            "missing_fields": (
-                [] if c.share_enabled and not str(c.share_setting.get("contactName") or "").strip()
-                else c.missing_share_setting_fields(c.share_setting) if c.share_setting else ["共享设置"]
-            ),
-            "pile_cust_share_entity": c.share_setting.get("pileCustShareEntity"),
-            "raw_share_setting": c.share_setting,
-        },
+        attrs_fn=_share_setting_attrs,
     ),
     ZhidaH5SensorDescription(
         key="unread_messages",
