@@ -6,11 +6,14 @@ from typing import Final
 
 DOMAIN: Final = "zhida_h5"
 SOURCE_DOMAIN: Final = "zhida_charger"
-PLATFORMS: Final = ["sensor", "switch"]
+PLATFORMS: Final = ["sensor", "switch", "button"]
 
 H5_API_BASE_URL: Final = "https://ehome.shzhida.com"
 API_TIMEOUT: Final = 30
 DEFAULT_SCAN_INTERVAL: Final = 300
+IDLE_SCAN_RANGE_MINUTES: Final = (45, 75)  # 约 1 小时随机
+FAST_POLL_INTERVAL_SECONDS: Final = 2
+FAST_POLL_DURATION_SECONDS: Final = 30
 
 CONF_SOURCE_ENTRY_ID: Final = "source_entry_id"
 CONF_PILE_CODE: Final = "pile_code"

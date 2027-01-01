@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -18,9 +20,13 @@ from .const import (
     API_TIMEOUT,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    FAST_POLL_DURATION_SECONDS,
+    FAST_POLL_INTERVAL_SECONDS,
     H5_API_BASE_URL,
+    IDLE_SCAN_RANGE_MINUTES,
     SHARE_STATUS_NAMES,
 )
+from .poll_guard import PollGuard, is_poll_blocked
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,7 +83,7 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             hass,
             _LOGGER,
             name=f"{DOMAIN}_{name}",
-            update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
+            update_interval=self._idle_interval(),
         )
         self.source_api = source_api
         self._session = session
@@ -85,6 +91,42 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.corp_no = corp_no
         self.phone = phone
         self.pile_name = name
+        self._fast_until = 0.0
+        self._poll_guard = PollGuard(hass, f"{DOMAIN}_{name}", name or "桩到家 H5")
+
+    @staticmethod
+    def _idle_interval() -> timedelta:
+        """空闲约 1 小时随机（45~75 分钟）。"""
+        low, high = IDLE_SCAN_RANGE_MINUTES
+        return timedelta(minutes=random.randint(low, high))
+
+    def _start_fast_poll(self) -> None:
+        """控制后短时 2 秒快轮，随后回到约 1 小时随机。"""
+        if self._poll_guard.paused:
+            return
+        self._fast_until = time.monotonic() + FAST_POLL_DURATION_SECONDS
+        self.update_interval = timedelta(seconds=FAST_POLL_INTERVAL_SECONDS)
+
+    async def _async_pause_poll(self, reason: Any) -> None:
+        """拒绝/黑名单时停止自动轮询并推送告警。"""
+        self._fast_until = 0.0
+        self.update_interval = None
+        await self._poll_guard.async_pause(reason)
+
+    async def async_manual_refresh(self) -> None:
+        """手动刷新：恢复轮询后再拉取一次。"""
+        self._fast_until = 0.0
+        self._poll_guard.reset()
+        self.update_interval = self._idle_interval()
+        await self.async_refresh()
+
+    def _apply_next_interval(self) -> None:
+        if self._poll_guard.paused:
+            self.update_interval = None
+        elif time.monotonic() < self._fast_until:
+            self.update_interval = timedelta(seconds=FAST_POLL_INTERVAL_SECONDS)
+        else:
+            self.update_interval = self._idle_interval()
 
     def _headers(self) -> dict[str, str]:
         token = str(getattr(self.source_api, "token", "") or "").strip()
@@ -144,6 +186,9 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             return await self._post(path, body)
         except UpdateFailed as err:
             msg = str(err)
+            if is_poll_blocked(msg):
+                await self._async_pause_poll(msg)
+                raise UpdateFailed(f"桩到家 H5 轮询已暂停: {msg}") from err
             # The H5 API answers "No message available" when a list query simply has no rows.
             if "No message available" in msg:
                 return None
@@ -203,11 +248,17 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await asyncio.sleep(20)
                 await self._post(path, payload)
         except UpdateFailed as err:
+            if is_poll_blocked(err):
+                await self._async_pause_poll(err)
+                raise HomeAssistantError(
+                    f"桩到家拒绝访问，已暂停自动轮询: {err}"
+                ) from err
             if "频繁" in str(err):
                 raise HomeAssistantError(
                     "桩到家服务端限流（操作频繁），请一分钟后再试一次"
                 ) from err
             raise HomeAssistantError(str(err)) from err
+        self._start_fast_poll()
         await self.async_refresh()
 
     async def async_set_share_setting(
@@ -246,10 +297,15 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 payload["eleclShareProtocol"] = "Y"
                 await self._post("/api/d1/aliMiniPro/pileShare/updateShareStatus", payload)
         except UpdateFailed as err:
+            if is_poll_blocked(err):
+                await self._async_pause_poll(err)
             raise HomeAssistantError(str(err)) from err
+        self._start_fast_poll()
         await self.async_refresh()
 
     async def _async_update_data(self) -> dict[str, Any]:
+        if time.monotonic() >= self._fast_until and not self._poll_guard.paused:
+            self.update_interval = self._idle_interval()
         errors: dict[str, str] = {}
         month = dt_util.now().strftime("%Y-%m")
 
@@ -504,7 +560,7 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         green_stats = _content_list(green)
         green_first = green_stats[0] if green_stats else (green if isinstance(green, dict) else {})
 
-        return {
+        result = {
             "pile": pile,
             "share_setting": share_setting,
             "share_dev": share_dev,
@@ -529,6 +585,11 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             "errors": errors,
             "updated_at": dt_util.now().isoformat(timespec="seconds"),
         }
+        # 占位：在 return 前恢复状态与计算下一次间隔
+        if self._poll_guard.paused:
+            self._poll_guard.reset()
+        self._apply_next_interval()
+        return result
 
     # ---- Basic wrappers ----
     @property
