@@ -13,7 +13,6 @@ from .const import CONF_CORP_NO, CONF_PHONE, CONF_PILE_CODE, CONF_SOURCE_ENTRY_I
 from .coordinator import ZhidaH5Coordinator
 
 SERVICE_SET_SHARE_SETTING = "set_share_setting"
-SERVICE_RAW_POST = "raw_post"
 
 SET_SHARE_SETTING_SCHEMA = vol.Schema(
     {
@@ -52,7 +51,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if not hass.services.has_service(DOMAIN, "probe_share"):
         async def _async_probe_share(call: ServiceCall) -> dict:
-            out: dict = {"share_dev": coordinator.share_dev, "h5_errors": coordinator.data.get("h5_errors") if isinstance(coordinator.data, dict) else None}
+            out: dict = {}
             interesting = (
                 "pileCode", "pileNo", "shareStatus", "shareStatusName",
                 "contactName", "contactPhone", "elecSet", "openAllDay",
@@ -159,17 +158,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_SET_SHARE_SETTING,
             _async_set_share_setting,
             schema=SET_SHARE_SETTING_SCHEMA,
-        )
-    if not hass.services.has_service(DOMAIN, SERVICE_RAW_POST):
-        async def _async_raw_post(call: ServiceCall) -> dict:
-            try:
-                return {"result": await coordinator._post(call.data["path"], call.data.get("body") or {})}
-            except Exception as err:  # noqa: BLE001
-                return {"error": str(err)}
-        hass.services.async_register(
-            DOMAIN, SERVICE_RAW_POST, _async_raw_post,
-            schema=vol.Schema({vol.Required("path"): str, vol.Optional("body", default={}): dict}),
-            supports_response=SupportsResponse.ONLY,
         )
     return True
 
