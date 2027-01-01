@@ -65,6 +65,147 @@ def _scalar_dict(data: Any, *, limit: int = 60) -> dict[str, Any]:
     return out
 
 
+def _format_price(value: Any) -> str:
+    price = _as_float(value)
+    if price is None:
+        return ""
+    return f"{price:g}"
+
+
+def _weekday_label(days: list[int]) -> str:
+    names = {1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日"}
+    days = sorted({d for d in days if d in names})
+    if not days:
+        return ""
+    if days == [1, 2, 3, 4, 5, 6, 7]:
+        return "每天"
+    segments: list[tuple[int, int]] = []
+    start = prev = days[0]
+    for day in days[1:]:
+        if day == prev + 1:
+            prev = day
+            continue
+        segments.append((start, prev))
+        start = prev = day
+    segments.append((start, prev))
+    parts: list[str] = []
+    for a, b in segments:
+        if a == b:
+            parts.append(names[a])
+        elif b == a + 1:
+            parts.append(f"{names[a]}、{names[b]}")
+        else:
+            parts.append(f"{names[a]}至{names[b]}")
+    return "、".join(parts)
+
+
+def _new_platform_share_settings(dev: dict[str, Any]) -> dict[str, Any]:
+    """Normalize the new 桩到家 deviceShareApp record into legacy field names."""
+    if not isinstance(dev, dict) or not dev:
+        return {}
+    out: dict[str, Any] = {}
+    cust = dev.get("cust") if isinstance(dev.get("cust"), dict) else {}
+    contact_name = str(cust.get("trueName") or cust.get("custName") or cust.get("name") or "").strip()
+    contact_phone = str(
+        dev.get("custMobile")
+        or cust.get("mobile")
+        or cust.get("userPhone")
+        or cust.get("phone")
+        or ""
+    ).strip()
+    if contact_name:
+        out["contactName"] = contact_name
+    if contact_phone:
+        out["contactPhone"] = contact_phone
+
+    price = dev.get("currentPrice")
+    if price in (None, ""):
+        detail = dev.get("currentPriceDetail") if isinstance(dev.get("currentPriceDetail"), dict) else {}
+        charge = _as_float(detail.get("chargeVal"))
+        service = _as_float(detail.get("serviceTotalVal"))
+        if charge is not None and service is not None:
+            price = round(charge + service, 4)
+    price_text = _format_price(price)
+    if price_text:
+        out["elecSet"] = price_text
+    if dev.get("priceType"):
+        out["priceType"] = str(dev.get("priceType"))
+    if isinstance(dev.get("customizeList"), list):
+        out["customizeList"] = dev.get("customizeList")
+
+    rows = dev.get("deviceShareTimeSlotList")
+    if isinstance(rows, list) and rows:
+        schedule: list[dict[str, Any]] = []
+        desc_days: dict[str, list[int]] = {}
+        order: list[str] = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            week_day = int(_as_float(item.get("weekDay")) or 0)
+            if week_day not in range(1, 8):
+                continue
+            share_type = str(item.get("shareTimeType") or "").upper()
+            slots_raw = item.get("timeSlotList")
+            slots: list[str] = []
+            if isinstance(slots_raw, list):
+                for slot in slots_raw:
+                    if not isinstance(slot, dict):
+                        continue
+                    start = str(slot.get("startTime") or "").strip()
+                    end = str(slot.get("endTime") or "").strip()
+                    if start and end:
+                        slots.append(f"{start}~{end}")
+            if share_type == "ALL_DAY":
+                desc = "全天"
+            elif share_type == "NOT_SHARE" or not slots:
+                desc = "不开放"
+            else:
+                desc = "、".join(slots)
+            schedule.append({
+                "weekDay": week_day,
+                "shareTimeType": share_type or ("NOT_SHARE" if not slots else "CUSTOM"),
+                "slots": slots,
+                "display": desc,
+            })
+            if desc not in desc_days:
+                desc_days[desc] = []
+                order.append(desc)
+            desc_days[desc].append(week_day)
+        schedule.sort(key=lambda x: x["weekDay"])
+        if schedule:
+            out["weeklySchedule"] = schedule
+            all_days = [x["weekDay"] for x in schedule]
+            all_desc = {x["display"] for x in schedule}
+            if len(all_days) == 7 and all_desc == {"全天"}:
+                out["openAllDay"] = "Y"
+                out["openSection"] = "00:00~23:59"
+            else:
+                out["openAllDay"] = "N"
+                segments: list[str] = []
+                for desc in order:
+                    days = desc_days[desc]
+                    label = "全天开放" if desc == "全天" else desc
+                    segments.append(f"{_weekday_label(days)} {label}")
+                out["openSection"] = "；".join(segments)
+            out["cyclicWay"] = "每日循环" if len(all_desc) == 1 else "每周循环"
+
+    if dev.get("parkTactic") not in (None, ""):
+        out["parkTactic"] = str(dev.get("parkTactic"))
+    if dev.get("parkTracticDesc"):
+        out["parkTracticDesc"] = str(dev.get("parkTracticDesc"))
+    if dev.get("communityTactic") not in (None, ""):
+        out["communityTactic"] = str(dev.get("communityTactic"))
+    if dev.get("communityName"):
+        out["communityName"] = str(dev.get("communityName"))
+    if dev.get("stationAddress"):
+        out["addressDetail"] = str(dev.get("stationAddress"))
+    if dev.get("parkSpace"):
+        out["parkSpace"] = str(dev.get("parkSpace"))
+    if dev.get("shareMode") == "SHARE" or str(dev.get("shareActive") or "") in ("1", "true", "Y"):
+        out["eleclShareProtocol"] = "Y"
+    return out
+
+
 class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Poll 桩到家 H5 endpoints using the token owned by zhida_charger."""
 
@@ -683,10 +824,53 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         days = sorted(str(x.get("chargeDay")) for x in self.stats if x.get("chargeDay"))
         return days[-1] if days else None
 
+    @property
+    def effective_share_setting(self) -> dict[str, Any]:
+        """Merge new-platform deviceShareApp fields over the legacy template."""
+        merged = dict(self.share_setting or {})
+        normalized = _new_platform_share_settings(self.share_dev)
+        for key, value in normalized.items():
+            if value not in (None, "", [], {}):
+                merged[key] = value
+        if not merged.get("communityTactic") and self.share_dev.get("communityTactic"):
+            merged["communityTactic"] = self.share_dev.get("communityTactic")
+        return merged
+
+    @property
+    def share_detail_available(self) -> bool:
+        dev = self.share_dev
+        if dev and any(
+            dev.get(k) not in (None, "", [], {})
+            for k in (
+                "shareMode", "shareStationName", "currentPrice",
+                "communityTactic", "parkTactic", "deviceShareTimeSlotList",
+            )
+        ):
+            return True
+        legacy = self.share_setting or {}
+        return any(
+            str(legacy.get(k) or "").strip()
+            for k in ("contactName", "contactPhone", "elecSet", "parkTactic", "communityTactic")
+        )
+
+    @property
+    def raw_share_dev(self) -> dict[str, Any]:
+        """Sanitized new-platform sharing config (never expose cust tokens)."""
+        dev = self.share_dev or {}
+        keys = (
+            "deviceCode", "deviceType", "shareMode", "shareActive", "shareStationName",
+            "communityName", "communityTactic", "province", "city", "county",
+            "stationAddress", "parkSpace", "parkTactic", "parkTracticDesc",
+            "currentPrice", "priceType", "currentPriceDetail", "customizeList",
+            "alwaysPowerOnEnable", "scanShareModeEnable", "reserveShareModeEnable",
+            "lastModifiedWhen",
+        )
+        return {k: dev.get(k) for k in keys if k in dev}
+
     # ---- Sharing setting summary ----
     @property
     def share_setting_summary(self) -> str:
-        setting = self.share_setting
+        setting = self.effective_share_setting
         # Some accounts receive an empty template from getSharePile even though
         # sharing is configured and enabled.  Prefer the actual pile state then.
         if not setting or not any(
