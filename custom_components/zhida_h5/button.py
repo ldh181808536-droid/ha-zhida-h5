@@ -26,7 +26,7 @@ class ZhidaH5RefreshButton(CoordinatorEntity[ZhidaH5Coordinator], ButtonEntity):
     """Trigger an immediate poll of the 桩到家 H5 endpoints."""
 
     _attr_has_entity_name = True
-    _attr_name = "立即刷新"
+    _attr_name = "立即刷新（桩到家共享）"
     _attr_icon = "mdi:refresh"
 
     def __init__(self, coordinator: ZhidaH5Coordinator, entry: ConfigEntry) -> None:
