@@ -24,6 +24,9 @@ from .const import (
     FAST_POLL_INTERVAL_SECONDS,
     H5_API_BASE_URL,
     IDLE_SCAN_RANGE_MINUTES,
+    SETTLE_HOLD_SECONDS,
+    SETTLE_MISMATCHES,
+    SETTLE_TTL_SECONDS,
     SHARE_STATUS_NAMES,
 )
 from .poll_guard import PollGuard, is_poll_blocked
@@ -234,6 +237,8 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.pile_name = name
         self._fast_until = 0.0
         self._poll_guard = PollGuard(hass, f"{DOMAIN}_{name}", name or "桩到家 H5")
+        # (期望 shareMode, hold 截止, TTL 截止, 连续不符次数)
+        self._expected_share: tuple[str, float, float, int] | None = None
 
     @staticmethod
     def _idle_interval() -> timedelta:
@@ -247,6 +252,62 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         self._fast_until = time.monotonic() + FAST_POLL_DURATION_SECONDS
         self.update_interval = timedelta(seconds=FAST_POLL_INTERVAL_SECONDS)
+        # update_interval 的 setter 不会重排已经注册的定时器，
+        # 必须显式重排，否则快轮要等旧的长轮询定时器到期才生效。
+        self._schedule_refresh()
+
+    def _apply_expected_share(self, result: dict[str, Any]) -> dict[str, Any]:
+        """Keep the optimistic shareMode until the H5 platform confirms it."""
+        expected = self._expected_share
+        if expected is None:
+            return result
+        wanted, hold_until, expiry, mismatches = expected
+        now = time.monotonic()
+        share_dev = dict(result.get("share_dev") or {})
+        actual = str(share_dev.get("shareMode") or "")
+        if actual == wanted or now >= expiry:
+            self._expected_share = None
+        elif now < hold_until:
+            share_dev["shareMode"] = wanted
+            result = dict(result)
+            result["share_dev"] = share_dev
+        else:
+            mismatches += 1
+            if mismatches < SETTLE_MISMATCHES:
+                share_dev["shareMode"] = wanted
+                result = dict(result)
+                result["share_dev"] = share_dev
+                self._expected_share = (wanted, hold_until, expiry, mismatches)
+            else:
+                self._expected_share = None
+        if self._expected_share is None and self._fast_until:
+            # 已确认后不再继续 2 秒快轮，下一次回到约 1 小时随机。
+            self._fast_until = 0.0
+        return result
+
+    def _apply_share_optimistic(self, enabled: bool) -> dict[str, Any] | None:
+        previous = self.data
+        wanted = "SHARE" if enabled else "SELF"
+        now = time.monotonic()
+        self._expected_share = (
+            wanted,
+            now + SETTLE_HOLD_SECONDS,
+            now + SETTLE_TTL_SECONDS,
+            0,
+        )
+        if previous is None:
+            return None
+        updated = dict(previous)
+        share_dev = dict(updated.get("share_dev") or {})
+        share_dev["shareMode"] = wanted
+        updated["share_dev"] = share_dev
+        self.async_set_updated_data(updated)
+        return previous
+
+    def _restore_share_optimistic(self, previous: dict[str, Any] | None) -> None:
+        self._expected_share = None
+        if previous is not None:
+            self.async_set_updated_data(previous)
 
     async def _async_pause_poll(self, reason: Any) -> None:
         """拒绝/黑名单时停止自动轮询并推送告警。"""
@@ -379,6 +440,9 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             "selfUseType": "LONG_TERM",
         }
         path = "/api/d1/deviceShareApp/deviceShareBasicInfo/updateShareMode"
+        # 点击后立即切换卡片，再发请求；失败回滚，成功后的旧快照由
+        # expected 窗口挡住，不等待控制接口和完整刷新返回。
+        previous = self._apply_share_optimistic(enabled)
         try:
             try:
                 await self._post(path, payload)
@@ -389,6 +453,7 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await asyncio.sleep(20)
                 await self._post(path, payload)
         except UpdateFailed as err:
+            self._restore_share_optimistic(previous)
             if is_poll_blocked(err):
                 await self._async_pause_poll(err)
                 raise HomeAssistantError(
@@ -400,7 +465,6 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 ) from err
             raise HomeAssistantError(str(err)) from err
         self._start_fast_poll()
-        await self.async_refresh()
 
     async def async_set_share_setting(
         self,
@@ -442,7 +506,6 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._async_pause_poll(err)
             raise HomeAssistantError(str(err)) from err
         self._start_fast_poll()
-        await self.async_refresh()
 
     async def _async_update_data(self) -> dict[str, Any]:
         if time.monotonic() >= self._fast_until and not self._poll_guard.paused:
@@ -727,6 +790,7 @@ class ZhidaH5Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             "updated_at": dt_util.now().isoformat(timespec="seconds"),
         }
         # 占位：在 return 前恢复状态与计算下一次间隔
+        result = self._apply_expected_share(result)
         if self._poll_guard.paused:
             self._poll_guard.reset()
         self._apply_next_interval()
